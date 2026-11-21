@@ -5,8 +5,14 @@ import { releaseExecutionSlot } from "./execution-concurrency.service";
 
 const EXECUTION_CANCEL_CHANNEL = "execution:cancel";
 
+// Dedicated Redis connection required for Pub/Sub subscriber mode.
 const subscriber = redisConnection.duplicate();
 
+/**
+ * Subscribes to real-time execution cancellation events via Redis Pub/Sub.
+ * Starts after startup recovery completes so it only handles live containers
+ * managed by this active worker instance.
+ */
 export const startCancellationListener = async () => {
   await subscriber.subscribe(EXECUTION_CANCEL_CHANNEL);
 

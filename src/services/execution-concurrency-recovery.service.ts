@@ -6,10 +6,18 @@ import { type ExecutionStatus } from "../models/execution.model";
 
 const ACTIVE_STATUSES: ExecutionStatus[] = ["queued", "running", "cancelling"];
 
+/**
+ * Syncs Redis concurrency slots with MongoDB after a worker crash/restart.
+ *
+ * NOTE: Must run AFTER `execution-recovery.service` (marks stale >60s heartbeats
+ * as failed) and `docker-cleanup.service` (removes orphaned containers), so that
+ * MongoDB already reflects the true state of active executions.
+ */
 export const recoverExecutionConcurrencySlots = async (): Promise<void> => {
   let cursor = "0";
   let removedCount = 0;
 
+  // 1. Remove ghost/stale execution IDs from Redis that are no longer active in MongoDB.
   do {
     const [nextCursor, keys] = await redisConnection.scan(
       cursor,
@@ -39,6 +47,7 @@ export const recoverExecutionConcurrencySlots = async (): Promise<void> => {
 
       const activeIdSet = new Set(activeExecutions.map((id) => id.toString()));
 
+      // Identify IDs in Redis that are invalid, missing, or no longer active.
       const staleIds = executionIds.filter((id) => !activeIdSet.has(id));
 
       if (staleIds.length > 0) {
@@ -47,7 +56,7 @@ export const recoverExecutionConcurrencySlots = async (): Promise<void> => {
     }
   } while (cursor !== "0");
 
-  // Restore missing reservations from MongoDB.
+  // 2. Re-add any genuinely active/queued executions from MongoDB in case Redis lost data.
   const activeExecutions = await Execution.find({
     status: { $in: ACTIVE_STATUSES },
   })

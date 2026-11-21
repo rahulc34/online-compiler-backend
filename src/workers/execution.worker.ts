@@ -15,6 +15,10 @@ import { executePython } from "../services/python-execution.service";
 import { executeTypeScript } from "../services/typescript-execution.service";
 import { releaseExecutionSlot } from "../services/execution-concurrency.service";
 
+/**
+ * Releases the user's Redis concurrency slot without throwing, ensuring cleanup
+ * errors never mask the primary execution outcome.
+ */
 const releaseSlotSafely = async (userId: string, executionId: string) => {
   try {
     await releaseExecutionSlot(userId, executionId);
@@ -26,6 +30,10 @@ const releaseSlotSafely = async (userId: string, executionId: string) => {
   }
 };
 
+/**
+ * Finalizes an execution as "cancelled" if a cancellation request arrived
+ * while the container was running or spinning up, and frees the user's slot.
+ */
 const markExecutionCancelled = async (executionId: string) => {
   const execution = await Execution.findOneAndUpdate(
     {
@@ -50,6 +58,10 @@ const markExecutionCancelled = async (executionId: string) => {
   }
 };
 
+/**
+ * Updates `lastHeartbeatAt` every 10s while an execution is active.
+ * Used by `recoverStaleExecutions` (>60s threshold) to detect hard worker crashes.
+ */
 const startExecutionHeartbeat = (executionId: string) => {
   const heartbeat = setInterval(async () => {
     try {
@@ -75,12 +87,16 @@ const startExecutionHeartbeat = (executionId: string) => {
   return heartbeat;
 };
 
+/**
+ * Main BullMQ job processor: claims the execution, runs code inside an isolated
+ * Docker container, persists results, handles retries/cancellations, and frees slots.
+ */
 const processExecution = async (job: Job<ExecutionJobData>) => {
   const { executionId } = job.data;
 
   console.log(`Processing execution: ${executionId}`);
 
-  // Atomically claim a queued execution.
+  // 1. Atomically claim a queued execution so no other worker processes it.
   const execution = await Execution.findOneAndUpdate(
     {
       _id: executionId,
@@ -118,7 +134,7 @@ const processExecution = async (job: Job<ExecutionJobData>) => {
 
     let result;
 
-    // Select the appropriate language execution service.
+    // 2. Dispatch to the language-specific Docker execution service.
     switch (execution.language) {
       case "cpp":
         result = await executeCpp(options);
@@ -189,7 +205,7 @@ const processExecution = async (job: Job<ExecutionJobData>) => {
   } catch (error) {
     console.error(`Execution ${executionId} failed:`, error);
 
-    // Check whether cancellation was requested.
+    // 4. Check whether the failure/kill was triggered by a user cancellation.
     const latestExecution =
       await Execution.findById(executionId).select("status");
 
@@ -228,7 +244,7 @@ const processExecution = async (job: Job<ExecutionJobData>) => {
       throw error;
     }
 
-    // Reset status so the next attempt can claim this execution.
+    // Reset status to "queued" so the next BullMQ retry attempt can claim it.
     const resetResult = await Execution.updateOne(
       {
         _id: executionId,
@@ -246,7 +262,7 @@ const processExecution = async (job: Job<ExecutionJobData>) => {
       throw new Error(`Unable to reset execution ${executionId} for retry`);
     }
 
-    // Important: rethrow so BullMQ activates its retry mechanism.
+    // Rethrow so BullMQ activates its backoff/retry mechanism.
     throw error;
   } finally {
     clearInterval(heartbeat);
@@ -266,6 +282,7 @@ executionWorker.on("completed", (job) => {
   console.log(`Execution job completed: ${job.id}`);
 });
 
+// Fallback safety net if BullMQ marks a job failed outside `processExecution`.
 executionWorker.on("failed", async (job, error) => {
   console.error(`Execution job ${job?.id} failed:`, error);
 
