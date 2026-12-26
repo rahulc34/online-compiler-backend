@@ -16,6 +16,8 @@ const incrementScript = `
   return count
 `;
 
+//This middleware implements a fixed-window rate limiter in Express using Redis to cap 
+// how many execution requests an authenticated user can make per minute.
 export const executionRateLimiter: RequestHandler = asyncHandler(
   async (req, _res, next) => {
     if (!req.user) {

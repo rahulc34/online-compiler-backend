@@ -47,55 +47,95 @@ export const createSandboxContainer = async ({
   cpuLimit = 500_000_000,
 }: CreateSandboxOptions) => {
   const container = await docker.createContainer({
+    // The name/tag of the Docker image to use (e.g., "node:20-alpine" or "python:3.11")
     Image: image,
+
+    // Runs the container as a non-root user (UID 10001, GID 10001) for security
     User: "10001:10001",
+
+    // Keeps the container alive indefinitely in the background so you can `docker exec` commands into it later
     Cmd: ["sh", "-c", "sleep infinity"],
+
+    // Sets environment variables inside the container; tells compilers/programs where to put temporary files
     Env: ["TMPDIR=/tmp/compiler"],
 
+    // Custom metadata tags used to identify, track, or clean up containers programmatically later
     Labels: {
       "compiler.managed": "true",
       "compiler.executionId": executionId,
     },
 
+    // Host-level configuration for networking, security, and hardware limits
     HostConfig: {
+      // Completely disables networking (no internet access and no communication with other containers)
       NetworkMode: "none",
+
+      // Makes the container's main filesystem read-only so malicious code cannot modify system files
       ReadonlyRootfs: true,
+
+      // Removes all special Linux kernel privileges (capabilities) from the container
       CapDrop: ["ALL"],
+
+      // Prevents processes inside the container from gaining extra privileges (e.g., via setuid binaries)
       SecurityOpt: ["no-new-privileges:true"],
 
+      // Runs a tiny init process (PID 1) inside the container to properly reap "zombie" processes and forward signals
       Init: true,
 
+      // Hard limit on RAM usage in bytes
       Memory: memoryLimit,
+
+      // Total memory + swap limit. Setting it equal to `Memory` completely disables disk swap
       MemorySwap: memoryLimit,
+
+      // CPU quota in billionths of a CPU (e.g., 500_000_000 = 0.5 CPU cores)
       NanoCpus: cpuLimit,
+
+      // Maximum number of processes/threads allowed at once (prevents fork bombs)
       PidsLimit: 64,
 
+      // OS-level resource limits (ulimits) for processes inside the container
       Ulimits: [
         {
+          // Limits the maximum number of open file descriptors (files/sockets) to 1,024
           Name: "nofile",
           Soft: 1024,
           Hard: 1024,
         },
         {
+          // Prevents the container from generating core dump files when a program crashes (saves disk/memory)
           Name: "core",
           Soft: 0,
           Hard: 0,
         },
       ],
 
+      // Sets the size of `/dev/shm` (shared memory) to 16 MB (16 * 1024 * 1024 bytes)
       ShmSize: 16 * 1024 * 1024,
 
+      // Creates temporary, in-memory filesystems (RAM disks) since the root filesystem is read-only
       Tmpfs: {
+        // 64MB writable workspace owned by user 10001; `noexec` blocks running compiled binaries directly from here
         "/workspace": "rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001",
+
+        // 32MB writable temp folder owned by user 10001; `exec` allows compiled binaries/scripts to execute here
         "/tmp/compiler": "rw,exec,nosuid,nodev,size=32m,uid=10001,gid=10001",
       },
 
+      // Keeps the container after it stops so you can inspect logs/exit codes before manually removing it
       AutoRemove: false,
     },
 
+    // Does not attach standard output stream upon creation (usually handled later during `exec`)
     AttachStdout: false,
+
+    // Does not attach standard error stream upon creation
     AttachStderr: false,
+
+    // Does not keep standard input (stdin) open
     OpenStdin: false,
+
+    // Does not allocate a pseudo-TTY (terminal); keeps output raw without terminal formatting codes
     Tty: false,
   });
 
@@ -250,7 +290,6 @@ export const copySourceFiles = async (
     stream.destroy();
   }
 };
-
 // --------------------------------------------------
 // 4. Execute command
 // --------------------------------------------------
